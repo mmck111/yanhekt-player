@@ -686,7 +686,7 @@
         <button id="dgo" class="sbtn" type="button">搜课</button>
       </div>
       <div class="finder">
-        <select id="dterm" title="按学期筛选"><option value="">全部学期</option></select>
+        <select id="dterm" title="按课程时间（年份/学期）筛选"><option value="">全部时间（年份/学期）</option></select>
         <button id="btnFavList" class="favpill" type="button" title="查看已收藏的常用课程">
           <svg viewBox="0 0 24 24"><path class="s-off" d="m12 15.39-3.76 2.27.99-4.28-3.32-2.88 4.38-.37L12 6.1l1.71 4.04 4.38.37-3.32 2.88.99 4.28L12 15.39zM22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24z" fill="currentColor"/><path class="s-on" d="M12 17.27 16.15 19.78c.76.46 1.69-.22 1.49-1.08l-1.1-4.72 3.67-3.18c.67-.58.31-1.68-.57-1.75l-4.83-.41-1.89-4.46c-.34-.81-1.5-.81-1.84 0L9.19 8.63l-4.83.41c-.88.07-1.24 1.17-.57 1.75l3.67 3.18-1.1 4.72c-.2.86.73 1.54 1.49 1.08L12 17.27z" fill="currentColor"/></svg>
           <span>收藏</span>
@@ -2524,7 +2524,12 @@ function updateY2Href(){
   const a = $('#btnY2');
   if (!a) return;
   const q = $('#dq').value.trim() || (curCourse && curCourse.course && curCourse.course.name) || '';
-  a.href = q ? '/y2?q=' + encodeURIComponent(q) : '/y2';
+  const term = $('#dterm') ? $('#dterm').value : '';
+  const ps = new URLSearchParams();
+  if (q) ps.set('q', q);
+  if (term) ps.set('term', term);
+  const qs = ps.toString();
+  a.href = qs ? '/y2?' + qs : '/y2';
 }
 
 async function openCourse(input, { force = false } = {}){
@@ -2831,10 +2836,14 @@ async function loadDbTerms(){
     const j = await (await fetch('/api/db/terms')).json();
     if (j.ok && j.terms && j.terms.length) {
       const sel = $('#dterm');
-      for (const t of j.terms) {
-        const o = document.createElement('option');
-        o.value = t; o.textContent = t;
-        sel.appendChild(o);
+      if (window.yhktTerms) {
+        window.yhktTerms.populate(sel, j.terms, { emptyLabel: '全部时间（年份/学期）' });
+      } else {
+        for (const t of j.terms) {
+          const o = document.createElement('option');
+          o.value = t; o.textContent = t;
+          sel.appendChild(o);
+        }
       }
       dbTermsLoaded = true;
     }
@@ -3065,7 +3074,12 @@ $('#mLive').onclick = () => setSrcMode('live');
     dbSearch();
   };
   $('#dgo').onclick = triggerDbSearch;
-  $('#dqClr').onclick = () => { dqInp.value = ''; syncClearBtn(); dqInp.focus(); exitFavView({ restoreList: false }); if (srcMode === 'live') { liveQuery = ''; renderLive(); } else if (!curCourse) renderHist(); };
+  $('#dqClr').onclick = () => {
+    dqInp.value = ''; syncClearBtn(); dqInp.focus();
+    exitFavView({ restoreList: false });
+    if (srcMode === 'live') { liveQuery = ''; renderLive(); }
+    else if (!curCourse) { if ($('#dterm').value) dbSearch(); else renderHist(); }
+  };
   $('#btnFavList').onclick = enterFavView;
   $('#btnFavCur').onclick = () => {
     if (!curCourse || !curCourse.course) return;
@@ -3086,7 +3100,12 @@ $('#mLive').onclick = () => setSrcMode('live');
   });
   dqInp.addEventListener('search', () => { if (dqInp.value.trim()) triggerDbSearch(); });
 }
-$('#dterm').onchange = () => { if (srcMode === 'record' && ($('#dq').value.trim() || $('#dterm').value)) dbSearch(); };
+$('#dterm').onchange = () => {
+  updateY2Href();
+  if (srcMode !== 'record') return;
+  if ($('#dq').value.trim() || $('#dterm').value) dbSearch();
+  else { exitFavView({ restoreList: false }); renderHist(); }
+};
 $('#btnSetup').onclick = () => showLogin('', true);
 $('#btnRefresh').onclick = () => { if (curCourse) openCourse(curCourse.course.id, { force: true }); };
 
@@ -3611,12 +3630,21 @@ function applyAppSettings(s){
   }
 
   const sp = new URLSearchParams(location.search);
+  const spTerm = sp.get('term');
+  if (spTerm) {
+    await loadDbTerms();
+    const sel = $('#dterm');
+    if (sel) {
+      const norm = window.yhktTerms ? window.yhktTerms.normalizeValue(spTerm) : spTerm;
+      if ([...sel.options].some(o => o.value === norm)) sel.value = norm;
+    }
+  }
   if (sp.get('src') === 'live') {
     setSrcMode('live');
   } else if (sp.get('course')) {
     if (me) openCourse(sp.get('course'));
-  } else if (sp.get('s')) {
-    $('#dq').value = sp.get('s');
+  } else if (sp.get('s') || spTerm) {
+    if (sp.get('s')) $('#dq').value = sp.get('s');
     syncClearBtn();
     await loadDbTerms();
     dbSearch();

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -297,16 +298,19 @@ func registerAPI(mux *http.ServeMux) {
 				live = append(live, t.Name)
 			}
 		}
-		// 老平台实时学期表 + 课程库里的（离线兜底），去重
+		// 老平台实时学期表 + 课程库里的（离线兜底），去重并过滤异常年份
 		seen := map[string]bool{}
 		terms := []string{}
 		for _, t := range append(append([]string{}, live...), cat.terms...) {
-			if t == "" || seen[t] {
+			if t == "" || seen[t] || !isReasonableTermName(t) {
 				continue
 			}
 			seen[t] = true
 			terms = append(terms, t)
 		}
+		sort.SliceStable(terms, func(i, j int) bool {
+			return oldTermSortKey(terms[i]) > oldTermSortKey(terms[j])
+		})
 		writeJSON(w, 200, dbTermsResp{Ok: true, Terms: terms, Live: len(live), Count: len(cat.rows), Meta: cat.meta, Error: cat.err})
 	}))
 

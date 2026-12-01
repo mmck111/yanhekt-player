@@ -121,7 +121,7 @@
               <option value="old">老平台（历史全量）</option>
             </select>
             <select id="bdTerm" style="flex:1;min-width:110px">
-              <option value="">全部学期</option>
+              <option value="">全部时间（年份/学期）</option>
             </select>
           </div>
           <div class="bdlist" id="bdCourseList">
@@ -196,8 +196,14 @@
       });
       bdInp.addEventListener('search', () => { if (bdInp.value.trim()) triggerBdSearch(); });
     }
-    modal.querySelector('#bdPlat').onchange = () => { if (modal.querySelector('#bdSearchInp').value.trim()) doSearch(); };
-    modal.querySelector('#bdTerm').onchange = () => { if (modal.querySelector('#bdSearchInp').value.trim() || modal.querySelector('#bdTerm').value) doSearch(); };
+    modal.querySelector('#bdPlat').onchange = () => { if (modal.querySelector('#bdSearchInp').value.trim() || modal.querySelector('#bdTerm').value) doSearch(); };
+    modal.querySelector('#bdTerm').onchange = () => {
+      if (modal.querySelector('#bdSearchInp').value.trim() || modal.querySelector('#bdTerm').value) doSearch();
+      else {
+        const box = modal.querySelector('#bdCourseList');
+        if (box) box.innerHTML = '<div class="bdempty">输入课程名或教师名搜课，然后在右侧勾选要下载的讲次（支持全选整门课程一起下载）。</div>';
+      }
+    };
     modal.querySelector('#bdSelAll').onclick = () => toggleAll(true);
     modal.querySelector('#bdSelNone').onclick = () => toggleAll(false);
     modal.querySelector('#bdViewMode').onchange = updateCounts;
@@ -229,27 +235,29 @@
   async function loadTerms() {
     if (termsLoaded || !modal) return;
     const sel = modal.querySelector('#bdTerm');
-    const seen = new Set();
+    const rawNames = [];
+    const idMap = {};
     try {
       const r1 = await fetch('/api/y2/terms').then(r => r.json()).catch(() => null);
       if (r1 && r1.ok && r1.terms) {
         for (const t of r1.terms) {
-          if (!t.name || seen.has(t.name)) continue;
-          seen.add(t.name);
-          const o = document.createElement('option');
-          o.value = t.id + '|' + t.name;
-          o.textContent = t.name;
-          sel.appendChild(o);
+          if (t && t.id && t.name) idMap[String(t.id)] = t.name;
+          if (t && t.name) rawNames.push(t.name);
         }
       }
       const r2 = await fetch('/api/db/terms').then(r => r.json()).catch(() => null);
       if (r2 && r2.ok && r2.terms) {
-        for (const name of r2.terms) {
+        for (const name of r2.terms) rawNames.push(name);
+      }
+      if (window.yhktTerms) {
+        window.yhktTerms.populate(sel, rawNames, { idMap, emptyLabel: '全部时间（年份/学期）' });
+      } else {
+        const seen = new Set();
+        for (const name of rawNames) {
           if (!name || seen.has(name)) continue;
           seen.add(name);
           const o = document.createElement('option');
-          o.value = '|' + name;
-          o.textContent = name;
+          o.value = name; o.textContent = name;
           sel.appendChild(o);
         }
       }
@@ -260,12 +268,9 @@
   async function doSearch() {
     const q = modal.querySelector('#bdSearchInp').value.trim();
     const plat = modal.querySelector('#bdPlat').value;
-    const termRaw = modal.querySelector('#bdTerm').value;
-    const sepIdx = termRaw.indexOf('|');
-    const termId = sepIdx >= 0 ? termRaw.slice(0, sepIdx) : '';
-    const termName = sepIdx >= 0 ? termRaw.slice(sepIdx + 1) : '';
-    if (!q && !termName) {
-      toastMsg('先输入关键词或选择学期再搜课');
+    const term = modal.querySelector('#bdTerm').value;
+    if (!q && !term) {
+      toastMsg('先输入关键词或选择时间再搜课');
       return;
     }
     const seq = ++searchSeq;
@@ -275,13 +280,13 @@
 
     const jobs = [];
     if (plat !== 'old') {
-      const qs = 'q=' + encodeURIComponent(q) + (termId ? '&term=' + encodeURIComponent(termId) : '') + '&limit=30';
+      const qs = 'q=' + encodeURIComponent(q) + (term ? '&term=' + encodeURIComponent(term) : '') + '&limit=30';
       jobs.push(fetch('/api/y2/search?' + qs).then(r => r.json()).catch(() => ({ ok: false, courses: [] })));
     } else {
       jobs.push(Promise.resolve({ ok: true, courses: [] }));
     }
     if (plat !== 'y2') {
-      const qs = 'q=' + encodeURIComponent(q) + (termName ? '&term=' + encodeURIComponent(termName) : '') + '&probe=0&limit=40';
+      const qs = 'q=' + encodeURIComponent(q) + (term ? '&term=' + encodeURIComponent(term) : '') + '&probe=0&limit=40';
       jobs.push(fetch('/api/db/search?' + qs).then(r => r.json()).catch(() => ({ ok: false, courses: [] })));
     } else {
       jobs.push(Promise.resolve({ ok: true, courses: [] }));

@@ -251,33 +251,46 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := y2Who(jwt)
-	resolveTermFilter := func(rawTerm, j string) string {
-		if rawTerm == "" {
-			return ""
+	resolveTermFilter := func(rawTerm, j string) (string, string) {
+		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(rawTerm, "old:"), "year:"))
+		if clean == "" {
+			return "", ""
 		}
-		if strings.Contains(rawTerm, "-") || strings.Contains(rawTerm, "学期") {
-			return rawTerm
+		if _, _, fsem, ok := parseTermFilterQuery(clean); ok {
+			apiID := ""
+			if fsem != 0 && j != "" {
+				if terms, err := y2TermList(j); err == nil {
+					wk := termKeyOf(clean)
+					for _, t := range terms {
+						if noSpace(t.Name) == noSpace(clean) || (wk != "|0" && termKeyOf(t.Name) == wk) {
+							apiID = t.ID
+							break
+						}
+					}
+				}
+			}
+			return clean, apiID
 		}
 		if j != "" {
 			if terms, err := y2TermList(j); err == nil {
 				for _, t := range terms {
-					if t.ID == rawTerm {
-						return t.Name
+					if t.ID == clean {
+						return t.Name, clean
 					}
 				}
 			}
 		}
-		return ""
+		return "", clean
 	}
+	tf, apiTermID := resolveTermFilter(term, jwt)
 	if id == nil {
 		// 没登录也能搜本地课程库：先把课找出来，点播放时再让用户登录
-		if q != "" {
+		if q != "" || tf != "" {
 			if cat := y2CatalogLoad(); cat != nil {
 				lim := 40
 				if reqLimit > 0 {
 					lim = reqLimit
 				}
-				tf := resolveTermFilter(term, "")
 				if hits, matched := y2CatalogSearchScoped(cat, q, tf, lim); len(hits) > 0 {
 					out := make([]y2Course, 0, len(hits))
 					for _, h := range hits {
@@ -289,6 +302,13 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 						"ok": true, "courses": out, "total": matched, "shown": len(out),
 						"hidden": 0, "unverified": 0, "source": "local",
 						"notes": []string{fmt.Sprintf("未登录：本地课程库命中 %d 门，登录后才能看录像", matched)},
+					})
+					return
+				}
+				if tf != "" {
+					writeJSON(w, 200, map[string]any{
+						"ok": true, "courses": []y2Course{}, "total": 0, "shown": 0,
+						"hidden": 0, "unverified": 0, "source": "local", "notes": []string{},
 					})
 					return
 				}
@@ -309,13 +329,12 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 	//    注意 limit=20：同一位老师同一学期可能有好几个教学班（孙新的数值分析就有 2 个），
 	//    以前去重 + 限 12 条会把它们吃掉。
 	localHits, localMatched := 0, 0
-	if q != "" {
+	if q != "" || tf != "" {
 		if cat := y2CatalogLoad(); cat != nil && len(cat.Rows) > 0 {
 			lim := 20
 			if reqLimit > 0 {
 				lim = reqLimit
 			}
-			tf := resolveTermFilter(term, jwt)
 			hits, matched := y2CatalogSearchScoped(cat, q, tf, lim)
 			for _, h := range hits {
 				courses = append(courses, y2CatRowCourse(h))
@@ -330,8 +349,8 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = localMatched
 
-	if localHits == 0 {
-		if r0, err := y2SearchCourses(jwt, q, term, page, 20); err == nil {
+	if localHits == 0 && q != "" {
+		if r0, err := y2SearchCourses(jwt, q, apiTermID, page, 20); err == nil {
 			courses = r0.courses
 			total = r0.total
 		} else {
@@ -391,7 +410,7 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 					defer wg.Done()
 					sem <- struct{}{}
 					defer func() { <-sem }()
-					r2, err := y2SearchCourses(jwt, title, term, 1, 20)
+					r2, err := y2SearchCourses(jwt, title, apiTermID, 1, 20)
 					if err != nil {
 						return
 					}
@@ -457,7 +476,7 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 					rest = append(rest, strings.ToLower(t))
 				}
 			}
-			if direct := y2SearchByTeacher(jwt, tname, term); len(direct) > 0 {
+			if direct := y2SearchByTeacher(jwt, tname, apiTermID); len(direct) > 0 {
 				seen0 := map[string]bool{}
 				for _, c := range courses {
 					seen0[jstr(c["courseId"])] = true
@@ -497,7 +516,7 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 					defer wg.Done()
 					sem <- struct{}{}
 					defer func() { <-sem }()
-					r2, err := y2SearchCourses(jwt, title, term, 1, 20)
+					r2, err := y2SearchCourses(jwt, title, apiTermID, 1, 20)
 					if err != nil {
 						return
 					}
@@ -526,7 +545,7 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 全部失败才退回「扫最近三周课表」的老办法（那边已经只统计有录像的讲次）
-	if len(courses) == 0 {
+	if len(courses) == 0 && localHits == 0 && q != "" {
 		if list, err := y2FindCourses(jwt, q, 21); err == nil {
 			if len(list) > 0 {
 				courses = list
@@ -536,6 +555,28 @@ func handleY2Search(w http.ResponseWriter, r *http.Request) {
 		} else {
 			notes = append(notes, "课表扫描："+err.Error())
 		}
+	}
+
+	// 若指定了时间/年份过滤条件，对线上接口返回的结果也做一次严格的本地时间兜底过滤
+	if tf != "" && localHits == 0 && len(courses) > 0 {
+		termNames := map[string]string{}
+		if terms, e := y2TermList(jwt); e == nil {
+			for _, t := range terms {
+				termNames[t.ID] = t.Name
+			}
+		}
+		kept := make([]y2Course, 0, len(courses))
+		for _, c := range courses {
+			tn := jstr(c["termName"])
+			if tn == "" {
+				tn = termNames[jstr(c["termId"])]
+			}
+			if matchCourseTimeFilter(tf, tn, jstr(c["code"]), jstr(c["title"])) {
+				kept = append(kept, c)
+			}
+		}
+		courses = kept
+		total = len(courses)
 	}
 
 	// 录像校验不再挡在搜索里：课程库匹配是本地毫秒级的，慢的只有"逐门问平台有没有录像"。
@@ -719,7 +760,7 @@ func handleY2Sessions(w http.ResponseWriter, r *http.Request) {
 	if term != "" {
 		scoped := []y2Session{}
 		for _, s := range list {
-			if s.TermID == "" || s.TermID == term {
+			if (s.TermID == "" && s.TermName == "") || s.TermID == term || (s.TermName != "" && matchCourseTimeFilter(term, s.TermName, "", s.Title)) {
 				scoped = append(scoped, s)
 			}
 		}

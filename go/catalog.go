@@ -246,7 +246,7 @@ func catalogSearchImpl(q, term string, limit int, oldOnly bool) ([]catalogCourse
 	hits := make([]catHit, 0, 64)
 	for _, r := range cat.rows {
 		rterm := cat.catTerm(r.term)
-		if term != "" && rterm != term {
+		if term != "" && !matchCourseTimeFilter(term, rterm, "", "") {
 			continue
 		}
 		if oldOnly && (rterm == "" || termIsRecent(rterm)) {
@@ -362,6 +362,11 @@ func (c catalogCourse) asRow() courseRow {
 
 // catalogByTeacher 只看教师名（课程库离线用）
 func catalogByTeacher(name string, limit int) []catalogCourse {
+	return catalogByTeacherScoped(name, "", limit)
+}
+
+// catalogByTeacherScoped 按教师名与可选学期/年份过滤课程库
+func catalogByTeacherScoped(name, term string, limit int) []catalogCourse {
 	cat := loadCatalog()
 	key := strings.ToLower(strings.TrimSpace(name))
 	if key == "" {
@@ -373,11 +378,15 @@ func catalogByTeacher(name string, limit int) []catalogCourse {
 		if !strings.Contains(cat.teacherLower(r.t), key) {
 			continue
 		}
+		rterm := cat.catTerm(r.term)
+		if term != "" && !matchCourseTimeFilter(term, rterm, "", "") {
+			continue
+		}
 		if seen[r.id] {
 			continue
 		}
 		seen[r.id] = true
-		out = append(out, catalogCourse{ID: r.id, Name: cat.catName(r.n), Teacher: cat.catTeacher(r.t), Term: cat.catTerm(r.term)})
+		out = append(out, catalogCourse{ID: r.id, Name: cat.catName(r.n), Teacher: cat.catTeacher(r.t), Term: rterm})
 		if len(out) >= limit {
 			break
 		}
@@ -387,7 +396,222 @@ func catalogByTeacher(name string, limit int) []catalogCourse {
 
 // ---------------------------------------------------------------- 学期工具
 
-var termYearRe = regexp.MustCompile(`(20\d{2})\s*[-—~]\s*(20\d{2})`)
+var (
+	termYearRe        = regexp.MustCompile(`(20\d{2})\s*[-–—~]\s*(20\d{2})`)
+	termSingleYearRe  = regexp.MustCompile(`(20\d{2})`)
+	codeAcad8Re       = regexp.MustCompile(`(20\d{2})(20\d{2})([123])?`)
+	codeShortYearSemRe = regexp.MustCompile(`(?:^|[-_A-Za-z])(20\d{2})([123])[-_]`)
+	textAcadSemRe     = regexp.MustCompile(`(20\d{2})\s*[-–—~]\s*(20\d{2})(?:\s*[-–—~]\s*([123]))?`)
+)
+
+func parseSemNumberFromText(name string) int {
+	switch {
+	case strings.Contains(name, "第三") || strings.Contains(name, "3学期") || strings.Contains(name, "第3") || strings.Contains(name, "夏") || strings.Contains(name, "Ⅲ") || strings.HasSuffix(strings.TrimSpace(name), "-3"):
+		return 3
+	case strings.Contains(name, "第二") || strings.Contains(name, "2学期") || strings.Contains(name, "第2") || strings.Contains(name, "春") || strings.Contains(name, "Ⅱ") || strings.HasSuffix(strings.TrimSpace(name), "-2"):
+		return 2
+	case strings.Contains(name, "第一") || strings.Contains(name, "1学期") || strings.Contains(name, "第1") || strings.Contains(name, "秋") || strings.Contains(name, "Ⅰ") || strings.HasSuffix(strings.TrimSpace(name), "-1"):
+		return 1
+	}
+	return 0
+}
+
+func isValidCourseYear(y int) bool {
+	return y >= 2004 && y <= 2032
+}
+
+func parseYear4(s string) int {
+	if len(s) != 4 {
+		return 0
+	}
+	n := 0
+	for i := 0; i < 4; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n
+}
+
+// isReasonableTermName 判断学期名里的起止年份是否合法（排除 2025-2035 等脏数据）
+func isReasonableTermName(name string) bool {
+	if m := termYearRe.FindStringSubmatch(name); m != nil {
+		y1, y2 := parseYear4(m[1]), parseYear4(m[2])
+		return isValidCourseYear(y1) && isValidCourseYear(y2) && y2 >= y1 && y2-y1 <= 1
+	}
+	if m := termSingleYearRe.FindStringSubmatch(name); m != nil {
+		return isValidCourseYear(parseYear4(m[1]))
+	}
+	return false
+}
+
+// parseTermFilterQuery 解析用户输入的学期/学年/年份筛选条件：
+//   - "2025-2026 第一学期" → acadYear="2025-2026", singleYear=2025, sem=1, ok=true
+//   - "2025-2026" / "2025-2026 全学年" / "2025-2026（未标注学期）" → acadYear="2025-2026", singleYear=2025, sem=0, ok=true
+//   - "2025" / "2025年" → acadYear="", singleYear=2025, sem=0, ok=true
+func parseTermFilterQuery(raw string) (acadYear string, singleYear int, sem int, ok bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "old:")
+	s = strings.TrimPrefix(s, "year:")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", 0, 0, false
+	}
+	sem = parseSemNumberFromText(s)
+	if m := termYearRe.FindStringSubmatch(s); m != nil {
+		y1, y2 := parseYear4(m[1]), parseYear4(m[2])
+		if isValidCourseYear(y1) && isValidCourseYear(y2) && y2 >= y1 && y2-y1 <= 2 {
+			return m[1] + "-" + m[2], y1, sem, true
+		}
+	}
+	if m := termSingleYearRe.FindStringSubmatch(s); m != nil {
+		y := parseYear4(m[1])
+		if isValidCourseYear(y) {
+			return "", y, sem, true
+		}
+	}
+	return "", 0, 0, false
+}
+
+// inferCourseTime 从学期串 / 课号 / 课名推断课程所属学年、起始年与学期。
+func inferCourseTime(termStr, code, title string) (acadYear string, calYear int, sem int) {
+	if t := strings.TrimSpace(termStr); t != "" {
+		ay, sy, sm, ok := parseTermFilterQuery(t)
+		if ok {
+			acadYear, calYear, sem = ay, sy, sm
+		}
+	}
+	if code != "" && (acadYear == "" || calYear == 0 || sem == 0) {
+		if m := codeAcad8Re.FindStringSubmatch(code); m != nil {
+			y1, y2 := parseYear4(m[1]), parseYear4(m[2])
+			if isValidCourseYear(y1) && y2 == y1+1 {
+				if acadYear == "" {
+					acadYear = m[1] + "-" + m[2]
+				}
+				if calYear == 0 {
+					calYear = y1
+				}
+				if sem == 0 && len(m) > 3 && m[3] != "" {
+					sem = int(m[3][0] - '0')
+				}
+			}
+		}
+	}
+	if code != "" && (acadYear == "" || calYear == 0 || sem == 0) {
+		if m := codeShortYearSemRe.FindStringSubmatch(code); m != nil {
+			y1 := parseYear4(m[1])
+			if isValidCourseYear(y1) {
+				if acadYear == "" {
+					acadYear = fmt.Sprintf("%d-%d", y1, y1+1)
+				}
+				if calYear == 0 {
+					calYear = y1
+				}
+				if sem == 0 && len(m) > 2 && m[2] != "" {
+					sem = int(m[2][0] - '0')
+				}
+			}
+		}
+	}
+	if (code != "" || title != "") && (acadYear == "" || calYear == 0 || sem == 0) {
+		for _, src := range []string{code, title} {
+			if src == "" {
+				continue
+			}
+			if m := textAcadSemRe.FindStringSubmatch(src); m != nil {
+				y1, y2 := parseYear4(m[1]), parseYear4(m[2])
+				if isValidCourseYear(y1) && y2 == y1+1 {
+					if acadYear == "" {
+						acadYear = m[1] + "-" + m[2]
+					}
+					if calYear == 0 {
+						calYear = y1
+					}
+					if sem == 0 && len(m) > 3 && m[3] != "" {
+						sem = int(m[3][0] - '0')
+					}
+					break
+				}
+			}
+		}
+	}
+	if calYear == 0 && len(code) >= 4 {
+		if y := parseYear4(code[:4]); isValidCourseYear(y) {
+			calYear = y
+		}
+	}
+	return acadYear, calYear, sem
+}
+
+func formatInferredTerm(acadYear string, calYear, sem int) string {
+	base := acadYear
+	if base == "" && calYear > 0 {
+		base = fmt.Sprintf("%d", calYear)
+	}
+	if base == "" {
+		return ""
+	}
+	switch sem {
+	case 1:
+		return base + " 第一学期"
+	case 2:
+		return base + " 第二学期"
+	case 3:
+		return base + " 第三学期"
+	default:
+		return base
+	}
+}
+
+func matchParsedTimeFilter(fAcad string, fYear, fSem int, fOK bool, fRaw, cTerm, cAcad string, cYear, cSem int) bool {
+	if strings.TrimSpace(fRaw) == "" {
+		return true
+	}
+	if !fOK {
+		nt := strings.ToLower(noSpace(cTerm))
+		nf := strings.ToLower(noSpace(strings.TrimPrefix(fRaw, "old:")))
+		return nt != "" && nf != "" && strings.Contains(nt, nf)
+	}
+	if fAcad != "" {
+		if cAcad != "" {
+			if cAcad != fAcad {
+				return false
+			}
+		} else if cYear > 0 {
+			if cYear != fYear && !(fSem >= 2 && cYear == fYear+1) {
+				return false
+			}
+		} else {
+			return false
+		}
+		if fSem != 0 && cSem != fSem {
+			return false
+		}
+		return true
+	}
+	// 纯单年份筛选（例如 "2025"）：匹配起始年为 Y，或上学年春季 (Y-1)-Y 第二/三学期
+	if cYear == fYear {
+		if fSem != 0 && cSem != fSem {
+			return false
+		}
+		return true
+	}
+	if fSem == 0 && cAcad != "" && strings.HasSuffix(cAcad, fmt.Sprintf("-%04d", fYear)) && cSem >= 2 {
+		return true
+	}
+	return false
+}
+
+// matchCourseTimeFilter 判断课程（按学期串、课号、课名）是否满足用户的时间/年份筛选。
+func matchCourseTimeFilter(filterTerm, courseTerm, courseCode, courseTitle string) bool {
+	if strings.TrimSpace(filterTerm) == "" {
+		return true
+	}
+	fAcad, fYear, fSem, fOK := parseTermFilterQuery(filterTerm)
+	cAcad, cYear, cSem := inferCourseTime(courseTerm, courseCode, courseTitle)
+	return matchParsedTimeFilter(fAcad, fYear, fSem, fOK, filterTerm, courseTerm, cAcad, cYear, cSem)
+}
 
 // parseTermName 学期名 → (学年, 第几学期)。和 Node 版一样，认不出就 ok=false
 func parseTermName(name string) (year string, sem int, ok bool) {
@@ -395,29 +619,24 @@ func parseTermName(name string) (year string, sem int, ok bool) {
 	if m == nil {
 		return "", 0, false
 	}
-	switch {
-	case strings.Contains(name, "第三") || strings.Contains(name, "3学期"):
-		sem = 3
-	case strings.Contains(name, "第二") || strings.Contains(name, "2学期"):
-		sem = 2
-	case strings.Contains(name, "第一") || strings.Contains(name, "1学期"):
-		sem = 1
-	}
+	sem = parseSemNumberFromText(name)
 	return m[1] + "-" + m[2], sem, true
 }
 
 // oldTermSortKey 把学期字符串转成可比较的时间整数（如 "2025-2026 第二学期" → 20252），越新越大
 func oldTermSortKey(term string) int {
-	year, sem, ok := parseTermName(term)
-	if !ok || len(year) < 4 {
+	ay, sy, sem, ok := parseTermFilterQuery(term)
+	if !ok {
 		return 0
 	}
-	y := 0
-	for i := 0; i < 4; i++ {
-		if year[i] < '0' || year[i] > '9' {
-			return 0
+	y := sy
+	if ay != "" && len(ay) >= 4 {
+		if y1 := parseYear4(ay[:4]); y1 > 0 {
+			y = y1
 		}
-		y = y*10 + int(year[i]-'0')
+	}
+	if y == 0 {
+		return 0
 	}
 	return y*10 + sem
 }
@@ -428,11 +647,22 @@ func courseInTerm(c map[string]any, wantYear string, wantSem int) bool {
 		return true
 	}
 	y := strings.TrimSpace(jstr(c["school_year"]))
-	if y != "" && y != wantYear {
-		return false
-	}
 	s := jint(c["semester"])
-	if wantSem != 0 && s != 0 && s != wantSem {
+	if y == "" {
+		ay, _, isem := inferCourseTime("", jstr(c["course_code"])+" "+jstr(c["number"]), jstr(c["name"]))
+		if ay != "" {
+			y = ay
+		}
+		if s == 0 && isem != 0 {
+			s = isem
+		}
+	}
+	if wantYear != "" {
+		if y == "" || y != wantYear {
+			return false
+		}
+	}
+	if wantSem != 0 && s != wantSem {
 		return false
 	}
 	return true

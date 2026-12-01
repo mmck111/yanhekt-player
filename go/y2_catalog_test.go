@@ -131,3 +131,52 @@ func TestY2CatalogSearchScoreAndTimeRecency(t *testing.T) {
 		t.Fatalf("scoped term search failed: %+v", scoped)
 	}
 }
+
+func TestY2CatalogInferAndFilterYearAndTerm(t *testing.T) {
+	cat := &y2Catalog{Ver: 1, Rows: []y2CatRow{
+		{ID: "c26a", Title: "张量分析", Teacher: "李四", Code: "20262027110003130402"},
+		{ID: "c26b", Title: "俄语", Teacher: "王五", Code: "01S0120262027170009000301"},
+		{ID: "c25b", Title: "张量分析", Teacher: "李四", Code: "20252026210003130402"},
+		{ID: "c25a", Title: "张量分析", Teacher: "赵六", Code: "20251-02-0200121-1782873797480"},
+		{ID: "c24a", Title: "张量分析", Teacher: "李四", Code: "20242025110003130402"},
+	}}
+
+	// 空 Term 通过课号自动推断出学期名
+	rowCourse := y2CatRowCourse(cat.Rows[0])
+	if got := jstr(rowCourse["termName"]); got != "2026-2027 第一学期" {
+		t.Fatalf("y2CatRowCourse termName = %q, want 2026-2027 第一学期", got)
+	}
+
+	// 按整学年过滤（2025-2026 应包含 202520262 和 20251-02-...）
+	hitsYear, mYear := y2CatalogSearchScoped(cat, "张量分析", "2025-2026", 10)
+	if mYear != 2 || len(hitsYear) != 2 || hitsYear[0].ID != "c25b" || hitsYear[1].ID != "c25a" {
+		t.Fatalf("2025-2026 academic year filter = %+v (matched=%d)", hitsYear, mYear)
+	}
+
+	// 按具体学期过滤
+	hitsSem, mSem := y2CatalogSearchScoped(cat, "张量分析", "2025-2026 第二学期", 10)
+	if mSem != 1 || len(hitsSem) != 1 || hitsSem[0].ID != "c25b" {
+		t.Fatalf("2025-2026 sem 2 filter = %+v", hitsSem)
+	}
+
+	// 含前缀课号（01S01202620271...）也能匹配 2026-2027 第一学期
+	hits26, m26 := y2CatalogSearchScoped(cat, "", "2026-2027 第一学期", 10)
+	if m26 != 2 || len(hits26) != 2 {
+		t.Fatalf("2026-2027 sem 1 empty-q filter = %+v (matched=%d)", hits26, m26)
+	}
+}
+
+func TestMatchCourseTimeFilter(t *testing.T) {
+	if !matchCourseTimeFilter("old:2025-2026", "2025-2026 第一学期", "", "数值分析") {
+		t.Fatalf("old: prefix academic year should match semester 1")
+	}
+	if matchCourseTimeFilter("2025-2026 第二学期", "2025-2026 第一学期", "", "数值分析") {
+		t.Fatalf("semester 2 filter must reject semester 1")
+	}
+	if !matchCourseTimeFilter("2025", "2024-2025 第二学期", "", "数值分析") {
+		t.Fatalf("calendar year 2025 should match 2024-2025 spring term")
+	}
+	if matchCourseTimeFilter("2025", "2023-2024 第二学期", "", "数值分析") {
+		t.Fatalf("calendar year 2025 must reject 2023-2024")
+	}
+}

@@ -360,6 +360,10 @@ func oldRecordTitle(r oldIndexRec) string {
 
 // oldArchiveSearch 在往年课程索引里按课程名/代码找课，返回可直接并入搜索结果的 courseRow。
 func oldArchiveSearch(q string, limit int) []courseRow {
+	return oldArchiveSearchScoped(q, "", limit)
+}
+
+func oldArchiveSearchScoped(q, term string, limit int) []courseRow {
 	rows := oldIndexLoad()
 	if len(rows) == 0 || limit <= 0 {
 		return nil
@@ -373,16 +377,20 @@ func oldArchiveSearch(q string, limit int) []courseRow {
 		if key != "" && !strings.Contains(hay, key) && !strings.Contains(strings.ToLower(r.Code), key) {
 			continue
 		}
-		year := ""
-		if len(r.Date) >= 10 {
-			year = r.Date[:4]
+		ay, sm := oldTermFromNumber(r.Num)
+		termStr := formatInferredTerm(ay, 0, sm)
+		if termStr == "" && len(r.Date) >= 10 {
+			termStr = r.Date[:4]
+		}
+		if term != "" && !matchCourseTimeFilter(term, termStr, r.Code+" "+r.Num, title) {
+			continue
 		}
 		out = append(out, courseRow{
 			ID:     strconv.Itoa(r.ID),
 			Name:   title,
 			Code:   strPtr(r.Code),
 			Number: strPtr(r.Num),
-			Term:   year,
+			Term:   termStr,
 			Source: "archive",
 		})
 		if len(out) >= limit {

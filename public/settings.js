@@ -266,6 +266,122 @@
     toastFn('已更新默认下载目录：' + state.downloadDir);
   };
 
+  const SEM_NAMES = { 1: '第一学期', 2: '第二学期', 3: '第三学期' };
+  function parseTermInfo(raw) {
+    const s = String(raw || '').trim().replace(/^(old|year):/, '').trim();
+    if (!s) return null;
+    let sem = 0;
+    if (/第三|第3|3学期|夏/.test(s)) sem = 3;
+    else if (/第二|第2|2学期|春/.test(s)) sem = 2;
+    else if (/第一|第1|1学期|秋/.test(s)) sem = 1;
+    const m = /(20\d{2})\s*[-–—~]\s*(20\d{2})/.exec(s);
+    if (m) {
+      const y1 = +m[1], y2 = +m[2];
+      if (y1 >= 2004 && y1 <= 2032 && y2 >= y1 && y2 - y1 <= 1) {
+        const acad = m[1] + '-' + m[2];
+        const canonical = sem ? `${acad} ${SEM_NAMES[sem]}` : acad;
+        return { acad, y1, sem, canonical };
+      }
+      return null;
+    }
+    const m1 = /(20\d{2})/.exec(s);
+    if (m1) {
+      const y1 = +m1[1];
+      if (y1 >= 2004 && y1 <= 2032) {
+        const acad = `${y1}-${y1 + 1}`;
+        return { acad, y1, sem, canonical: sem ? `${acad} ${SEM_NAMES[sem]}` : acad };
+      }
+    }
+    return null;
+  }
+
+  function populateTermSelect(sel, rawNames, opts) {
+    if (!sel) return;
+    const cfg = opts || {};
+    const idMap = cfg.idMap || {};
+    const emptyLabel = cfg.emptyLabel || '全部时间（年份/学期）';
+    const mapRaw = v => {
+      const s = String(v || '').trim().replace(/^(old|year):/, '');
+      return idMap[s] || s;
+    };
+    const prevRaw = cfg.value !== undefined ? cfg.value : sel.value;
+    const prev = mapRaw(prevRaw);
+
+    const groups = new Map();
+    const addName = raw => {
+      const info = parseTermInfo(raw);
+      if (!info) return;
+      let g = groups.get(info.acad);
+      if (!g) { g = { acad: info.acad, y1: info.y1, sems: new Set() }; groups.set(info.acad, g); }
+      if (info.sem) g.sems.add(info.sem);
+    };
+    (rawNames || []).forEach(addName);
+    const maxY = Math.max(2026, new Date().getFullYear());
+    for (let y = maxY; y >= 2024; y--) addName(`${y}-${y + 1}`);
+
+    const sorted = [...groups.values()].sort((a, b) => b.y1 - a.y1 || b.acad.localeCompare(a.acad));
+    sel.innerHTML = '';
+    const optAll = document.createElement('option');
+    optAll.value = '';
+    optAll.textContent = emptyLabel;
+    sel.appendChild(optAll);
+
+    let olderGroup = null;
+    for (const g of sorted) {
+      const sems = [...g.sems].sort((a, b) => b - a);
+      if (sems.length > 0) {
+        const og = document.createElement('optgroup');
+        og.label = g.acad + ' 学年';
+        const oAll = document.createElement('option');
+        oAll.value = g.acad;
+        oAll.textContent = g.acad + ' 全学年';
+        og.appendChild(oAll);
+        for (const s of sems) {
+          const val = `${g.acad} ${SEM_NAMES[s]}`;
+          const o = document.createElement('option');
+          o.value = val;
+          o.textContent = val;
+          og.appendChild(o);
+        }
+        sel.appendChild(og);
+      } else {
+        if (!olderGroup) {
+          olderGroup = document.createElement('optgroup');
+          olderGroup.label = '更早学年';
+          sel.appendChild(olderGroup);
+        }
+        const o = document.createElement('option');
+        o.value = g.acad;
+        o.textContent = g.acad + ' 学年';
+        olderGroup.appendChild(o);
+      }
+    }
+
+    if (prev) {
+      const optsList = [...sel.options];
+      const exact = optsList.find(o => o.value === prev);
+      if (exact) sel.value = exact.value;
+      else {
+        const pi = parseTermInfo(prev);
+        if (pi) {
+          const m = optsList.find(o => o.value === pi.canonical) || optsList.find(o => o.value === pi.acad);
+          if (m) sel.value = m.value;
+        }
+      }
+    }
+  }
+
+  window.yhktTerms = {
+    parse: parseTermInfo,
+    populate: populateTermSelect,
+    normalizeValue(raw, idMap) {
+      const s = String(raw || '').trim().replace(/^(old|year):/, '');
+      const mapped = (idMap && idMap[s]) || s;
+      const info = parseTermInfo(mapped);
+      return info ? info.canonical : mapped;
+    },
+  };
+
   window.yhktSettings = {
     get: () => state,
     isOpen: () => !!(modal && modal.style.display === 'flex'),

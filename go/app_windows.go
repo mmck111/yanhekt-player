@@ -1795,6 +1795,9 @@ func (a *desktopApp) onWebResource(uri string, hdrs map[string]string) {
 	if pending == "" || !strings.Contains(uri, "yanhekt.cn") {
 		return
 	}
+	if pending == "old" && strings.Contains(uri, "aita.yanhekt.cn") {
+		return
+	}
 	var tokens []string
 	ck := ""
 	for k, v := range hdrs {
@@ -1877,11 +1880,18 @@ func (a *desktopApp) forceFinishOrReturn() {
 }
 
 func (a *desktopApp) pollWebViewCookies(uri, extraOld, extraY2 string, fallbackReturn bool) {
+	a.authMu.Lock()
+	pendingNow := a.pendingLogin
+	a.authMu.Unlock()
 	cm := a.host.getCookieManager()
 	if cm == nil {
 		desktopLog("pollWebViewCookies: CookieManager nil url=%s", uri)
 		if fallbackReturn {
-			a.handleCaptured(uri, extraOld+"\n"+extraY2, "", true)
+			extra := extraY2
+			if pendingNow == "old" {
+				extra = extraOld
+			}
+			a.handleCaptured(uri, extra, "", true)
 		}
 		return
 	}
@@ -1891,18 +1901,26 @@ func (a *desktopApp) pollWebViewCookies(uri, extraOld, extraY2 string, fallbackR
 		for _, kv := range cookies {
 			n, v := kv[0], kv[1]
 			pairs = append(pairs, n+"="+v)
-			if n == "_token" || n == "yht" || n == "token" || strings.Contains(n, "token") {
+			if pendingNow == "old" {
+				if n == "yht" || n == "token" {
+					vals = append(vals, v)
+				}
+			} else if n == "_token" || n == "yht" || n == "token" || strings.Contains(n, "token") {
 				vals = append(vals, v)
 			}
 		}
 		extra := extraY2
-		if !strings.Contains(uri, "aita") {
+		if pendingNow == "old" || !strings.Contains(uri, "aita") {
 			extra = extraOld
 		}
 		a.handleCaptured(uri, strings.Join(vals, "\n")+"\n"+extra, strings.Join(pairs, "; "), fallbackReturn)
 	})
 	if !ok && fallbackReturn {
-		a.handleCaptured(uri, extraOld+"\n"+extraY2, "", true)
+		extra := extraY2
+		if pendingNow == "old" {
+			extra = extraOld
+		}
+		a.handleCaptured(uri, extra, "", true)
 	}
 }
 
@@ -1917,6 +1935,10 @@ func (a *desktopApp) handleCaptured(host, tokenBlob, cookie string, fallbackRetu
 		}
 	}
 	if pending == "" || a.completing {
+		a.authMu.Unlock()
+		return
+	}
+	if pending == "old" && strings.Contains(host, "aita") {
 		a.authMu.Unlock()
 		return
 	}
@@ -1937,13 +1959,6 @@ func (a *desktopApp) handleCaptured(host, tokenBlob, cookie string, fallbackRetu
 
 	go func(which, blob, ck string, retIfFail bool) {
 		verified, ok := verifyAppCandidate(which, blob, ck)
-		if !ok && which == "old" {
-			if jwt, ok2 := verifyAppCandidate("y2", blob, ck); ok2 {
-				which = "y2"
-				verified = jwt
-				ok = true
-			}
-		}
 		if !ok {
 			if retIfFail {
 				a.dispatch(func() {
@@ -2153,6 +2168,15 @@ func desktopInitScript(localBase string) string {
     let ck = '';
     try { ck = document.cookie || ''; } catch (e) {}
     add(ck);
+    try {
+      ck.split(';').forEach(kv => {
+        const i = kv.indexOf('=');
+        if (i <= 0) return;
+        const k = kv.slice(0, i).trim().toLowerCase();
+        const v = decodeURIComponent(kv.slice(i + 1).trim());
+        if (k === 'yht' || k === 'token' || k === '_token') add(v);
+      });
+    } catch (e) {}
     scanStore(window.localStorage);
     scanStore(window.sessionStorage);
     const joined = out.join('\n');

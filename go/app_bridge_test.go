@@ -91,3 +91,16 @@ func TestAppFocusHookAndRemoteGuard(t *testing.T) {
 		t.Fatalf("local status=%d called=%d, want 200 and 1", localRec.Code, called)
 	}
 }
+
+func TestVerifyOldSkipsY2JWT(t *testing.T) {
+	jwt := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE5OTk5OTk5OTl9.sig"
+	if !isJWTLike(jwt) {
+		t.Fatalf("expected isJWTLike(%q) = true", jwt)
+	}
+	if isJWTLike("0123456789abcdef0123456789abcdef") {
+		t.Fatalf("expected hex token not to be detected as JWT")
+	}
+	if tok, ok := verifyAppCandidate("old", jwt, "_token="+jwt); ok || tok != "" {
+		t.Fatalf("old candidate check must ignore y2 JWT, got ok=%v tok=%q", ok, tok)
+	}
+}

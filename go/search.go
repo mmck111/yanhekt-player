@@ -54,16 +54,30 @@ func searchRaw(q, term, token string, user *userInfo, limit, page int, notes *[]
 		semesterIDs := []string{}
 		if term != "" {
 			if terms, err := oldSemesters(token); err == nil {
-				for _, t := range terms {
-					if noSpace(t.Name) == noSpace(term) {
-						semesterIDs = []string{t.ID}
-						break
+				if wantOK {
+					wantKey := termKeyOf(term)
+					for _, t := range terms {
+						if wantSem != 0 {
+							if noSpace(t.Name) == noSpace(term) || termKeyOf(t.Name) == wantKey {
+								semesterIDs = []string{t.ID}
+								break
+							}
+						} else if ty, _, ok := parseTermName(t.Name); ok && ty == wantYear {
+							semesterIDs = append(semesterIDs, t.ID)
+						}
+					}
+				} else {
+					for _, t := range terms {
+						if noSpace(t.Name) == noSpace(term) {
+							semesterIDs = []string{t.ID}
+							break
+						}
 					}
 				}
 			}
 		}
 
-		if wantOK && len(semesterIDs) == 0 {
+		if (wantOK || term != "") && len(semesterIDs) == 0 {
 			// 学期表里没有 semesters 这项（有的部署就是这样）→ 客户端按学年/学期筛，最多翻 4 页
 			collected := []courseRow{}
 			seen := map[string]bool{}
@@ -84,7 +98,10 @@ func searchRaw(q, term, token string, user *userInfo, limit, page int, notes *[]
 				}
 				rows := []map[string]any{}
 				for _, c := range r.list {
-					if courseInTerm(c, wantYear, wantSem) {
+					row := oldCourseRow(c)
+					if row != nil && matchCourseTimeFilter(term, row.Term, jstr(row.Code)+jstr(row.Number), row.Name) {
+						rows = append(rows, c)
+					} else if row == nil && wantOK && courseInTerm(c, wantYear, wantSem) {
 						rows = append(rows, c)
 					}
 				}
@@ -182,6 +199,9 @@ func searchRaw(q, term, token string, user *userInfo, limit, page int, notes *[]
 		}
 		for _, c := range r.list {
 			if row := oldCourseRow(c); row != nil {
+				if term != "" && !matchCourseTimeFilter(term, row.Term, jstr(row.Code)+jstr(row.Number), row.Name) {
+					continue
+				}
 				if len(apiTokens) > 1 && searchScore(row.Name, row.Teacher, jstr(row.Code), q) == 0 {
 					continue
 				}
@@ -189,7 +209,7 @@ func searchRaw(q, term, token string, user *userInfo, limit, page int, notes *[]
 			}
 		}
 		total = len(courses)
-		if len(apiTokens) <= 1 && r.total > total {
+		if term == "" && len(apiTokens) <= 1 && r.total > total {
 			total = r.total
 		}
 	}()
@@ -201,7 +221,7 @@ func searchRaw(q, term, token string, user *userInfo, limit, page int, notes *[]
 		if len(tokens) > 1 {
 			byTeacher, _ = catalogSearch(q, term, 20)
 		} else {
-			byTeacher = catalogByTeacher(q, 20)
+			byTeacher = catalogByTeacherScoped(q, term, 20)
 		}
 		if len(byTeacher) > 0 {
 			have := map[string]bool{}
@@ -265,7 +285,12 @@ func searchRaw(q, term, token string, user *userInfo, limit, page int, notes *[]
 		for _, c := range courses {
 			have[c.ID] = true
 		}
-		catCourses, _ := catalogSearchOld(q, term, limit)
+		var catCourses []catalogCourse
+		if term != "" {
+			catCourses, _ = catalogSearch(q, term, limit)
+		} else {
+			catCourses, _ = catalogSearchOld(q, term, limit)
+		}
 		added := 0
 		for _, mc := range catCourses {
 			if added >= 40 {
@@ -275,7 +300,7 @@ func searchRaw(q, term, token string, user *userInfo, limit, page int, notes *[]
 				continue
 			}
 			row := mc.asRow()
-			if row.Term == "" || termIsRecent(row.Term) {
+			if term == "" && (row.Term == "" || termIsRecent(row.Term)) {
 				continue // 当前学期的服务端已经给了
 			}
 			have[mc.ID] = true
@@ -434,7 +459,7 @@ func handleDBSearch(w http.ResponseWriter, r *http.Request) {
 		for _, c := range raw.courses {
 			seen[c.ID] = true
 		}
-		for _, c := range oldArchiveSearch(q, 40) {
+		for _, c := range oldArchiveSearchScoped(q, term, 40) {
 			if seen[c.ID] {
 				continue
 			}
@@ -444,7 +469,13 @@ func handleDBSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rawCourses := append([]courseRow{}, raw.courses...)
+	rawCourses := make([]courseRow, 0, len(raw.courses))
+	for _, c := range raw.courses {
+		if term != "" && !matchCourseTimeFilter(term, c.Term, jstr(c.Code)+jstr(c.Number), c.Name) {
+			continue
+		}
+		rawCourses = append(rawCourses, c)
+	}
 	// 统一排序：1) 关键词匹配程度优先 2) 时间（学期）越新越前
 	if q != "" {
 		sort.SliceStable(rawCourses, func(i, j int) bool {

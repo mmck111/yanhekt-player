@@ -154,12 +154,16 @@ func handleAppFocus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+func isJWTLike(s string) bool {
+	return strings.HasPrefix(s, "eyJ") && strings.Count(s, ".") == 2
+}
+
 func verifyAppCandidate(which, blob, cookieHeader string) (string, bool) {
 	parts := strings.Split(blob, "\n")
 	if which == "old" {
 		for _, raw := range parts {
 			tok := strings.TrimSpace(reBearer.ReplaceAllString(strings.TrimSpace(raw), ""))
-			if len(tok) < 20 || strings.ContainsAny(tok, " \t\r\n") {
+			if len(tok) < 20 || strings.ContainsAny(tok, " \t\r\n") || isJWTLike(tok) {
 				continue
 			}
 			if u := verifyToken(tok); u != nil {

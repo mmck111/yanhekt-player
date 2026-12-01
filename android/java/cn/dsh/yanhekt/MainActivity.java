@@ -718,19 +718,12 @@ public class MainActivity extends Activity {
                 }
                 String res = postLoginCandidates(y2 ? "/api/y2/login" : "/api/login", y2 ? "jwt" : "token", tok);
                 Log.i(TAG, "login(" + which + ") -> " + res);
-                boolean okRes = "OK".equals(res);
-                boolean okR2 = false;
-                if (!okRes && !y2) {
-                    String r2 = postLoginCandidates("/api/y2/login", "jwt", tok);
-                    Log.i(TAG, "login(old)->y2 -> " + r2);
-                    okR2 = "OK".equals(r2);
-                }
-                if (!okRes && !okR2) {
+                if (!"OK".equals(res)) {
                     lastRejected = tok;
                     sleep(800);
                     continue;
                 }
-                final boolean destY2 = y2 || okR2;
+                final boolean destY2 = y2;
                 ui.post(new Runnable() { public void run() {
                     if (loginRedirecting) return;
                     loginRedirecting = true;
@@ -785,10 +778,6 @@ public class MainActivity extends Activity {
                 if (tok != null) {
                     String res = postLoginCandidates(y2 ? "/api/y2/login" : "/api/login", y2 ? "jwt" : "token", tok);
                     Log.i(TAG, "back-login(" + which + ") -> " + res);
-                    if (!"OK".equals(res) && !y2) {
-                        String r2 = postLoginCandidates("/api/y2/login", "jwt", tok);
-                        if ("OK".equals(r2)) useY2 = true;
-                    }
                 }
             }
             final boolean destY2 = useY2;
@@ -866,8 +855,6 @@ public class MainActivity extends Activity {
         int tick = 0;
         while (System.currentTimeMillis() - t0 < ms) {
             if (forceNext) { forceNext = false; return null; }
-            // 被重定向到新版的统一登录（aita）了：老平台这条路走不通，交给调用方回退
-            if (capturedY2 != null) return null;
             // 0) 优先用从网络请求里截下来的 Authorization（最可信）
             if (capturedOld != null) return capturedOld + "\n" + (jsEval(TOKEN_JS) == null ? "" : jsEval(TOKEN_JS));
             // 1) 某些环境下老平台确实会种 yht cookie

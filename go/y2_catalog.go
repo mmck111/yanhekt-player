@@ -41,12 +41,17 @@ type y2CatRow struct {
 
 // y2CatIdx 预归一化索引行：避免每次检索对 2.7 万门课重复分配字符串
 type y2CatIdx struct {
-	hay      string
-	title    string
-	teachers []string
-	code     string
-	termNorm string
-	timeRank int
+	hay          string
+	title        string
+	teachers     []string
+	code         string
+	termNorm     string
+	termRaw      string
+	acadYear     string
+	year         int
+	sem          int
+	inferredTerm string
+	timeRank     int
 }
 
 // y2Catalog 整份索引
@@ -406,31 +411,37 @@ func y2Crawl(jwt string, perPage, maxPages int, progress func(y2CrawlProgress)) 
 	return cat, stats, nil
 }
 
-// y2CatYear 这门课大概属于哪个学年：优先看课号前缀（20262027… / 20261-02-…），其次看学期名。
-// 注意：手建课程的课号是一串随机十六进制（38e406b8…），里面有"2099"这种假数字，
-// 所以只认**前四位**是 20xx 的课号，别在整串里乱找，否则"大学物理实验 Ⅱ"会被排到 2099 年。
+// y2InferRowTime 从学期串、Year 字段、课号与课名推断课程的规范时间字段与排序键。
+func y2InferRowTime(r y2CatRow) (inferredTerm, acadYear string, year, sem, timeRank int) {
+	acadYear, year, sem = inferCourseTime(r.Term, r.Code, r.Title)
+	if r.Year > 1900 && year == 0 {
+		year = r.Year
+	}
+	if sem == 0 && len(r.Code) >= 9 && isDigits(r.Code[:9]) {
+		s := int(r.Code[8] - '0')
+		if s >= 1 && s <= 3 {
+			sem = s
+		}
+	}
+	if year > 0 {
+		timeRank = year*10 + sem
+	}
+	if t := strings.TrimSpace(r.Term); t != "" {
+		inferredTerm = t
+	} else {
+		inferredTerm = formatInferredTerm(acadYear, year, sem)
+	}
+	return
+}
+
+// y2CatYear 这门课大概属于哪个学年：优先看显式 Year / Term，其次从课号 / 课名推断。
 func y2CatYear(r y2CatRow) int {
 	if r.Year > 1900 {
 		return r.Year
 	}
-	if y := y2TermYear(r.Term); y >= 2019 && y <= 2030 {
+	_, _, y, _, _ := y2InferRowTime(r)
+	if y >= 2019 && y <= 2032 {
 		return y
-	}
-	if len(r.Code) >= 4 && r.Code[0] == '2' && r.Code[1] == '0' {
-		n := 0
-		ok := true
-		for _, c := range r.Code[:4] {
-			if c < '0' || c > '9' {
-				ok = false
-				break
-			}
-			n = n*10 + int(c-'0')
-		}
-		// 只认"像学年"的前缀：2019~2030。别的数字（2082、2051…）是课程内部编号，
-		// 当真了会把「大学物理实验 Ⅱ」排到 2082 年，把真正要看的课挤下去。
-		if ok && n >= 2019 && n <= 2030 {
-			return n
-		}
 	}
 	return 0
 }
@@ -464,31 +475,12 @@ func utf8DecodeRuneInString(s string) (rune, int) {
 
 // y2CatTimeRank 计算时间排序键：year*10 + semester(1..3)，越新越大；认不出给 0。
 func y2CatTimeRank(r y2CatRow) int {
-	year := y2CatYear(r)
-	if year == 0 {
-		return 0
-	}
-	sem := y2TermSem(r.Term)
-	if sem == 0 && len(r.Code) >= 9 && isDigits(r.Code[:9]) {
-		s := int(r.Code[8] - '0')
-		if s >= 1 && s <= 3 {
-			sem = s
-		}
-	}
-	return year*10 + sem
+	_, _, _, _, tr := y2InferRowTime(r)
+	return tr
 }
 
 func y2TermSem(term string) int {
-	t := strings.TrimSpace(term)
-	switch {
-	case strings.Contains(t, "第三") || strings.Contains(t, "3学期") || strings.Contains(t, "夏") || strings.Contains(t, "Ⅲ") || strings.HasSuffix(t, "-3"):
-		return 3
-	case strings.Contains(t, "第二") || strings.Contains(t, "2学期") || strings.Contains(t, "春") || strings.Contains(t, "Ⅱ") || strings.HasSuffix(t, "-2"):
-		return 2
-	case strings.Contains(t, "第一") || strings.Contains(t, "1学期") || strings.Contains(t, "秋") || strings.Contains(t, "Ⅰ") || strings.HasSuffix(t, "-1"):
-		return 1
-	}
-	return 0
+	return parseSemNumberFromText(term)
 }
 
 func y2TermRankOfString(term, code string) int {
@@ -510,13 +502,19 @@ func (cat *y2Catalog) ensureIndex() []y2CatIdx {
 				tNorms = append(tNorms, np)
 			}
 		}
+		infTerm, acadYear, year, sem, timeRank := y2InferRowTime(r)
 		idx[i] = y2CatIdx{
-			hay:      y2NormText(r.Title + " " + r.Teacher + " " + r.Code + " " + r.ID),
-			title:    y2NormText(r.Title),
-			teachers: tNorms,
-			code:     y2NormText(r.Code),
-			termNorm: y2NormText(r.Term),
-			timeRank: y2CatTimeRank(r),
+			hay:          y2NormText(r.Title + " " + r.Teacher + " " + r.Code + " " + r.ID),
+			title:        y2NormText(r.Title),
+			teachers:     tNorms,
+			code:         y2NormText(r.Code),
+			termNorm:     y2NormText(infTerm),
+			termRaw:      infTerm,
+			acadYear:     acadYear,
+			year:         year,
+			sem:          sem,
+			inferredTerm: infTerm,
+			timeRank:     timeRank,
 		}
 	}
 	cat.idx = idx
@@ -652,10 +650,11 @@ func y2CatalogSearchScoped(cat *y2Catalog, q, termFilter string, limit int) ([]y
 		return nil, 0
 	}
 	qn, tokNorms := y2NormalizeTokens(q)
-	termNorm := y2NormText(termFilter)
-	if len(tokNorms) == 0 && termNorm == "" {
+	cleanFilter := strings.TrimSpace(termFilter)
+	if len(tokNorms) == 0 && cleanFilter == "" {
 		return nil, 0
 	}
+	fAcad, fYear, fSem, fOK := parseTermFilterQuery(cleanFilter)
 	if limit <= 0 {
 		limit = 60
 	}
@@ -670,7 +669,7 @@ func y2CatalogSearchScoped(cat *y2Catalog, q, termFilter string, limit int) ([]y
 	hits := make([]hit, 0, 64)
 	for i, r := range cat.Rows {
 		ix := &idxRows[i]
-		if termNorm != "" && ix.termNorm != termNorm && !strings.Contains(ix.termNorm, termNorm) {
+		if cleanFilter != "" && !matchParsedTimeFilter(fAcad, fYear, fSem, fOK, cleanFilter, ix.termRaw, ix.acadYear, ix.year, ix.sem) {
 			continue
 		}
 		if len(tokNorms) > 0 && !y2QueryTokensMatch(ix.hay, tokNorms) {
@@ -679,6 +678,8 @@ func y2CatalogSearchScoped(cat *y2Catalog, q, termFilter string, limit int) ([]y
 		sc := 1
 		if len(tokNorms) > 0 {
 			sc = y2ScoreNormalized(ix.title, ix.code, ix.teachers, qn, tokNorms)
+		} else if r.Subs > 0 {
+			sc = 2
 		}
 		tFirst := ""
 		if len(ix.teachers) > 0 {
@@ -739,13 +740,17 @@ func y2TermYear(term string) int {
 
 // y2CatRowCourse 课程库行 → 统一的课程条目（和 y2NormCourse 的字段对齐）
 func y2CatRowCourse(r y2CatRow) y2Course {
+	termName := strings.TrimSpace(r.Term)
+	if termName == "" {
+		termName, _, _, _, _ = y2InferRowTime(r)
+	}
 	c := y2Course{
 		"courseId": r.ID,
 		"title":    r.Title,
 		"teacher":  r.Teacher,
 		"code":     r.Code,
 		"termId":   "",
-		"termName": r.Term,
+		"termName": termName,
 		"kind":     "record",
 		"cover":    "",
 		"room":     "",

@@ -656,7 +656,7 @@
         <button id="go" class="sbtn" type="button">查找</button>
       </div>
       <div class="filters">
-        <select id="term" title="按学期筛选"><option value="">全部学期</option></select>
+        <select id="term" title="按课程时间（年份/学期）筛选"><option value="">全部时间（年份/学期）</option></select>
         <button id="btnFavList" class="favpill" type="button" title="查看已收藏的常用课程">
           <svg viewBox="0 0 24 24"><path class="s-off" d="m12 15.39-3.76 2.27.99-4.28-3.32-2.88 4.38-.37L12 6.1l1.71 4.04 4.38.37-3.32 2.88.99 4.28L12 15.39zM22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24z" fill="currentColor"/><path class="s-on" d="M12 17.27 16.15 19.78c.76.46 1.69-.22 1.49-1.08l-1.1-4.72 3.67-3.18c.67-.58.31-1.68-.57-1.75l-4.83-.41-1.89-4.46c-.34-.81-1.5-.81-1.84 0L9.19 8.63l-4.83.41c-.88.07-1.24 1.17-.57 1.75l3.67 3.18-1.1 4.72c-.2.86.73 1.54 1.49 1.08L12 17.27z" fill="currentColor"/></svg>
           <span>收藏</span>
@@ -1562,16 +1562,16 @@ async function refreshY2Status(){
 
 // ---------------- 筛选条件与课程列表 ----------------
 let termsLoaded = false;
+let y2TermIdToName = {};
 async function loadTerms(){
+  const rawNames = [];
   if (!termsLoaded && isLoggedIn) {
     try{
       const j = await jget('/api/y2/terms');
       if (j.ok && j.terms && j.terms.length){
-        const sel = $('#term');
         for (const t of j.terms){
-          const o = document.createElement('option');
-          o.value = t.id; o.textContent = t.name;
-          sel.appendChild(o);
+          if (t && t.id && t.name) y2TermIdToName[String(t.id)] = t.name;
+          if (t && t.name) rawNames.push(t.name);
         }
         termsLoaded = true;
       }
@@ -1580,21 +1580,32 @@ async function loadTerms(){
   try{
     const d = await (await fetch('/api/db/terms')).json();
     if (d.ok && d.terms && d.terms.length){
-      const sel = $('#term');
-      const have = new Set([...sel.options].map(o => o.textContent));
-      for (const name of d.terms){
-        if (have.has(name)) continue;
-        const o = document.createElement('option');
-        o.value = 'old:' + name; o.textContent = name;
-        sel.appendChild(o);
-      }
+      for (const name of d.terms) rawNames.push(name);
       if (d.meta && d.meta.count) $('#q').placeholder = `课程名 / 教师名（库 ${d.meta.count} 门）`;
     }
   }catch(e){}
+  const sel = $('#term');
+  if (sel && window.yhktTerms) {
+    window.yhktTerms.populate(sel, rawNames, { idMap: y2TermIdToName, emptyLabel: '全部时间（年份/学期）' });
+  } else if (sel && rawNames.length) {
+    const have = new Set([...sel.options].map(o => o.value));
+    for (const name of rawNames) {
+      if (!name || have.has(name)) continue;
+      have.add(name);
+      const o = document.createElement('option');
+      o.value = name; o.textContent = name;
+      sel.appendChild(o);
+    }
+  }
 }
 
 const curTerm = () => $('#term').value;
-const termName = id => { const o=[...$('#term').options].find(x=>x.value===id); return o?o.textContent:''; };
+const termName = id => {
+  const s = String(id || '');
+  if (y2TermIdToName[s]) return y2TermIdToName[s];
+  const o = [...$('#term').options].find(x => x.value === s);
+  return o ? o.textContent : '';
+};
 const diagHint = () => '';
 
 function remember(course, query){
@@ -1613,7 +1624,10 @@ async function resumeLast(){
     splash('<div class="big">在左上角搜课程名或教师名</div><div>支持空格 / 左右方向键控制播放，支持双画面与进度记忆</div>');
     return;
   }
-  if (s.term && [...$('#term').options].some(o => o.value === s.term)) $('#term').value = s.term;
+  if (s.term) {
+    const normTerm = window.yhktTerms ? window.yhktTerms.normalizeValue(s.term, y2TermIdToName) : s.term;
+    if ([...$('#term').options].some(o => o.value === normTerm)) $('#term').value = normTerm;
+  }
   $('#q').value = s.query || s.course.title || '';
   syncClearBtn();
   await loadSessions(s.course, null, { autoLatest: true });
@@ -1623,7 +1637,12 @@ function updateOldLink(){
   const ol = $('#oldlink');
   if (!ol) return;
   const q = $('#q').value.trim();
-  ol.href = q ? '/?s=' + encodeURIComponent(q) : '/';
+  const term = curTerm();
+  const ps = new URLSearchParams();
+  if (q) ps.set('s', q);
+  if (term) ps.set('term', term);
+  const qs = ps.toString();
+  ol.href = qs ? '/?' + qs : '/';
 }
 function syncClearBtn(){
   $('#qClr').classList.toggle('show', $('#q').value.length > 0);
@@ -1634,9 +1653,7 @@ function syncClearBtn(){
 async function doFind(limitOverride){
   const q = $('#q').value.trim();
   const term = curTerm();
-  const isOldTerm = term.indexOf('old:') === 0;
-  const oldTermName = isOldTerm ? term.slice(4) : '';
-  if (!q && !isOldTerm && !term) { toast('先输个课程名，或选学期筛选', 2400); return; }
+  if (!q && !term) { toast('先输个课程名，或选时间筛选', 2400); return; }
   if (q) pushHist(q);
 
   curQuery = q;
@@ -1707,12 +1724,10 @@ async function doFind(limitOverride){
     });
   };
 
-  const y2Promise = !isOldTerm
-    ? fetch('/api/y2/search?q=' + encodeURIComponent(q) + (term ? '&term=' + encodeURIComponent(term) : '') + '&limit=' + curSearchLimit, { signal: sig })
-        .then(r => r.json()).catch(e => (e && e.name === 'AbortError' ? { aborted:true } : { ok:false, error:e.message, courses:[] }))
-    : Promise.resolve({ ok:true, courses:[], hidden:0, unverified:0, source:'skipped', notes:[] });
+  const y2Promise = fetch('/api/y2/search?q=' + encodeURIComponent(q) + (term ? '&term=' + encodeURIComponent(term) : '') + '&limit=' + curSearchLimit, { signal: sig })
+    .then(r => r.json()).catch(e => (e && e.name === 'AbortError' ? { aborted:true } : { ok:false, error:e.message, courses:[] }));
 
-  const dbQS = 'q=' + encodeURIComponent(q) + (oldTermName ? '&term=' + encodeURIComponent(oldTermName) : '') + '&limit=' + (isOldTerm ? 80 : 20);
+  const dbQS = 'q=' + encodeURIComponent(q) + (term ? '&term=' + encodeURIComponent(term) : '') + '&limit=' + (term && !q ? 80 : 20);
   const dbFastPromise = fetch('/api/db/search?' + dbQS + '&probe=0', { signal: sig })
     .then(r => r.json()).catch(() => ({ ok:false, courses:[], total:0 }));
 
@@ -1985,7 +2000,7 @@ async function loadSessions(c, el, opts){
     const url = '/api/y2/sessions?courseId=' + encodeURIComponent(c.courseId)
       + '&q=' + encodeURIComponent(curQuery)
       + '&termName=' + encodeURIComponent(c.termName || '')
-      + (curTerm() && curTerm().indexOf('old:') !== 0 ? '&term=' + encodeURIComponent(curTerm()) : '')
+      + (curTerm() ? '&term=' + encodeURIComponent(curTerm()) : '')
       + (opts && opts.refresh ? '&refresh=1' : '');
     const j = await jget(url);
     const list = $('#list');
@@ -3277,7 +3292,11 @@ $('#fs').onclick = () => {
 };
 
 $('#go').onclick = () => doFind();
-$('#qClr').onclick = () => { $('#q').value = ''; syncClearBtn(); $('#q').focus(); exitFavView({ restoreList: false }); if (!curCourse) renderHist(); };
+$('#qClr').onclick = () => {
+  $('#q').value = ''; syncClearBtn(); $('#q').focus();
+  exitFavView({ restoreList: false });
+  if (!curCourse) { if (curTerm()) doFind(); else renderHist(); }
+};
 $('#btnFavList').onclick = enterFavView;
 $('#btnFavCur').onclick = () => {
   if (!curCourse || !curCourse.courseId) return;
@@ -3310,8 +3329,16 @@ $('#q').addEventListener('input', syncClearBtn);
   qInp.addEventListener('search', () => { if (qInp.value.trim()) triggerFind(); });
 }
 $('#term').onchange = () => {
-  if (curTerm().indexOf('old:') === 0 || $('#q').value.trim()) doFind();
-  else if (curCourse) loadSessions(curCourse, null);
+  updateOldLink();
+  if (curTerm() || $('#q').value.trim()) {
+    doFind();
+  } else {
+    exitFavView({ restoreList: false });
+    courseListBackup = null; curCourse = null;
+    syncFavUI();
+    $('#fmeta').textContent = '';
+    renderHist();
+  }
 };
 $('#btnSetup').onclick = () => showLogin('');
 $('#btnLogout').onclick = async () => {
@@ -3561,20 +3588,26 @@ function applyAppSettings(s){
   await loadTerms();
   const sp = new URLSearchParams(location.search);
   const q0 = (sp.get('q') || '').trim();
+  const t0 = (sp.get('term') || '').trim();
+  if (t0) {
+    const sel = $('#term');
+    const norm = window.yhktTerms ? window.yhktTerms.normalizeValue(t0, y2TermIdToName) : t0;
+    if (sel && [...sel.options].some(o => o.value === norm)) sel.value = norm;
+  }
   const directId = sp.get('course');
   const setGuestSplash = (title, desc) => {
     splash(`<div class="big">${esc(title)}</div><div>${esc(desc)}</div><div class="actrow"><button class="sbtn2" id="spLogin">登录新版</button></div>`);
     const sl = $('#spLogin'); if (sl) sl.onclick = () => showLogin('');
   };
-  if (!directId && q0) {
-    $('#q').value = q0;
+  if (!directId && (q0 || t0)) {
+    if (q0) $('#q').value = q0;
     syncClearBtn();
     await doFind();
     if (!logged) {
       setGuestSplash('已搜索本地课程库', '点开左侧课程前请先登录新版平台');
       toast('已搜本地课程库；点开课程前需先登录新版', 3600);
     } else {
-      splash('<div class="big">在左侧选择课程开始播放</div><div>已自动为你搜索「' + esc(q0) + '」</div>');
+      splash('<div class="big">在左侧选择课程开始播放</div><div>已自动为你筛选课程</div>');
     }
     return;
   }
