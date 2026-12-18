@@ -26,7 +26,7 @@ import (
 //go:embed web
 var webFS embed.FS
 
-const build = "2.1.0"
+const build = "2.1.2"
 
 var (
 	port = 8788

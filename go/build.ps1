@@ -4,10 +4,11 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
-# Go 编译器：优先 PATH，其次常见安装位置
+# Go 编译器：优先 PATH，其次常见安装位置及工作区自带 tools\go
 $go = (Get-Command go -ErrorAction SilentlyContinue).Source
 if (-not $go) {
-  foreach ($p in @("$env:ProgramFiles\Go\bin\go.exe", "$env:LOCALAPPDATA\Programs\Go\bin\go.exe", 'C:\Go\bin\go.exe')) {
+  $ws = Split-Path -Parent $root
+  foreach ($p in @((Join-Path $ws 'tools\go\bin\go.exe'), "$env:ProgramFiles\Go\bin\go.exe", "$env:LOCALAPPDATA\Programs\Go\bin\go.exe", 'C:\Go\bin\go.exe')) {
     if (Test-Path $p) { $go = $p; break }
   }
 }

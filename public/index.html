@@ -1437,8 +1437,9 @@ function attach(k, url, seekTo, opts){
       const code = d.response && d.response.code;
       const retry = () => attach(k, url, v.currentTime || seekTo || 0, { live: isLive, force: true, autoPlay: true });
       if (d.type === Hls.ErrorTypes.NETWORK_ERROR) {
-        showErr(k, '取不到视频流' + (code ? `（HTTP ${code}）` : ''),
-          '本地代理未能从学校视频服务器拿到数据（可能 CDN 限流、校园网波动或登录已过期）。', retry);
+        const msg403 = '本地代理未能从学校视频服务器拿到数据（可能该老平台往年班次已下线、需校园网访问或登录已过期）。可尝试切换右上角「新版平台」或换同课其他学期班次。';
+        const msgDef = '本地代理未能从学校视频服务器拿到数据（可能 CDN 限流、校园网波动或登录已过期）。';
+        showErr(k, '取不到视频流' + (code ? `（HTTP ${code}）` : ''), code === 403 ? msg403 : msgDef, retry);
       } else {
         showErr(k, '播放出错', '解码或分片异常：' + (d.details || '未知'), retry);
       }

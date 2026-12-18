@@ -266,9 +266,14 @@ func signerSource() string {
 // signerSign 给 CDN 地址加上 4 个参数（对应 signer.js 的 sign）
 func signerSign(src, token string) string {
 	e := signerCurrent()
-	ts := e.T()
-	return fmt.Sprintf("%s?Xvideo_Token=%s&Xclient_Timestamp=%d&Xclient_Signature=%s&Xclient_Version=%s&Platform=yhkt_user",
-		e.P(src), token, ts, e.S(ts), e.V())
+	ts := e.T() + serverClockOffsetSec.Load()
+	signedBase := e.P(src)
+	sep := "?"
+	if strings.Contains(signedBase, "?") {
+		sep = "&"
+	}
+	return fmt.Sprintf("%s%sXvideo_Token=%s&Xclient_Timestamp=%d&Xclient_Signature=%s&Xclient_Version=%s&Platform=yhkt_user",
+		signedBase, sep, token, ts, e.S(ts), e.V())
 }
 
 // ---------------------------------------------------------------- 抓官网

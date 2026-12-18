@@ -133,6 +133,7 @@ func upstreamOnceCtx(ctx context.Context, rawURL string) (*upstreamResp, error) 
 		release()
 		return nil, err
 	}
+	updateServerClockOffset(resp.Header)
 	return &upstreamResp{
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header,
@@ -343,6 +344,16 @@ func proxyHls(w http.ResponseWriter, r *http.Request, rawURL string) {
 	}
 
 	up, err := upstreamGetCtx(r.Context(), signerSign(rawURL, vid), 3)
+	if err == nil && up != nil && up.StatusCode == http.StatusForbidden && r.Context().Err() == nil {
+		_ = up.Body.Close()
+		invalidateVideoToken(token)
+		if vid2, err2 := videoToken(token, user.Badge); err2 == nil && vid2 != "" {
+			vid = vid2
+			up, err = upstreamGetCtx(r.Context(), signerSign(rawURL, vid), 2)
+		} else {
+			up = &upstreamResp{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(""))}
+		}
+	}
 	if err != nil {
 		if r.Context().Err() != nil {
 			return

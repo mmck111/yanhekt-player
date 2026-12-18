@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -180,7 +181,7 @@ func apiCall(p, token string) (map[string]any, error) {
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Xdomain-Client", "web_user")
 	req.Header.Set("xclient-version", "v1")
-	req.Header.Set("xclient-timestamp", strconv.FormatInt(time.Now().Unix(), 10))
+	req.Header.Set("xclient-timestamp", strconv.FormatInt(serverUnixNow(), 10))
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Referer", origin+"/")
 	if token != "" {
@@ -192,6 +193,7 @@ func apiCall(p, token string) (map[string]any, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	updateServerClockOffset(resp.Header)
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBody))
 	if err != nil {
@@ -264,16 +266,52 @@ type vtEntry struct {
 }
 
 var (
-	vtMu    sync.Mutex
-	vtCache = map[string]vtEntry{}
+	vtMu                 sync.Mutex
+	vtCache              = map[string]vtEntry{}
+	serverClockOffsetSec atomic.Int64
 )
+
+func updateServerClockOffset(hdr http.Header) {
+	if hdr == nil {
+		return
+	}
+	raw := strings.TrimSpace(hdr.Get("Date"))
+	if raw == "" {
+		return
+	}
+	srvTime, err := http.ParseTime(raw)
+	if err != nil {
+		return
+	}
+	diff := srvTime.Unix() - time.Now().Unix()
+	if diff > -30 && diff < 30 {
+		serverClockOffsetSec.Store(0)
+		return
+	}
+	if diff >= -7*24*3600 && diff <= 7*24*3600 {
+		serverClockOffsetSec.Store(diff)
+	}
+}
+
+func serverUnixNow() int64 {
+	return time.Now().Unix() + serverClockOffsetSec.Load()
+}
+
+func invalidateVideoToken(userToken string) {
+	if userToken == "" {
+		return
+	}
+	vtMu.Lock()
+	delete(vtCache, userToken)
+	vtMu.Unlock()
+}
 
 // videoToken 拿 CDN 签名用的视频 token（按用户缓存，快过期才刷新）
 func videoToken(userToken string, badge any) (string, error) {
 	vtMu.Lock()
 	hit, ok := vtCache[userToken]
 	vtMu.Unlock()
-	now := float64(time.Now().Unix())
+	now := float64(serverUnixNow())
 	if ok && hit.expiredAt-now > 120 {
 		return hit.vidToken, nil
 	}

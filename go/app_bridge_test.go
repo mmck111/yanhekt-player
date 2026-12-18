@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNormalizeAppReturnPath(t *testing.T) {
@@ -102,5 +104,56 @@ func TestVerifyOldSkipsY2JWT(t *testing.T) {
 	}
 	if tok, ok := verifyAppCandidate("old", jwt, "_token="+jwt); ok || tok != "" {
 		t.Fatalf("old candidate check must ignore y2 JWT, got ok=%v tok=%q", ok, tok)
+	}
+}
+
+func TestServerClockOffsetAndSignerSign(t *testing.T) {
+	defer serverClockOffsetSec.Store(0)
+
+	// 1. 正常 5 秒内抖动不写入偏移
+	hdrSmall := http.Header{}
+	hdrSmall.Set("Date", time.Now().UTC().Add(5*time.Second).Format(http.TimeFormat))
+	updateServerClockOffset(hdrSmall)
+	if got := serverClockOffsetSec.Load(); got != 0 {
+		t.Fatalf("small jitter offset = %d, want 0", got)
+	}
+
+	// 2. 明显时钟偏差（+600s）应自动记录并反映在 serverUnixNow 和 signerSign 中
+	hdrSkew := http.Header{}
+	hdrSkew.Set("Date", time.Now().UTC().Add(600*time.Second).Format(http.TimeFormat))
+	updateServerClockOffset(hdrSkew)
+	if got := serverClockOffsetSec.Load(); got < 595 || got > 605 {
+		t.Fatalf("skew offset = %d, want ~600", got)
+	}
+	if delta := serverUnixNow() - time.Now().Unix(); delta < 595 || delta > 605 {
+		t.Fatalf("serverUnixNow delta = %d, want ~600", delta)
+	}
+
+	signed := signerSign("https://cvideo.yanhekt.cn/a/b/c.m3u8", "tok123")
+	if !strings.Contains(signed, "?Xvideo_Token=tok123") {
+		t.Fatalf("expected ?Xvideo_Token=tok123 in %q", signed)
+	}
+	// 确认带偏移的时间戳已写入 URL
+	tsWant := fmt.Sprintf("Xclient_Timestamp=%d", time.Now().Unix()+serverClockOffsetSec.Load())
+	if !strings.Contains(signed, tsWant[:len(tsWant)-1]) {
+		t.Fatalf("expected calibrated timestamp near %s in %q", tsWant, signed)
+	}
+
+	// 3. 已有 query 的 URL 用 & 拼接而非 ?
+	signedQ := signerSign("https://cvideo.yanhekt.cn/a/b/c.m3u8?foo=1", "tok123")
+	if strings.Count(signedQ, "?") != 1 || !strings.Contains(signedQ, "&Xvideo_Token=tok123") {
+		t.Fatalf("expected & separator for existing query, got %q", signedQ)
+	}
+
+	// 4. invalidateVideoToken 正常清缓存
+	vtMu.Lock()
+	vtCache["utok"] = vtEntry{vidToken: "v1", expiredAt: float64(time.Now().Unix() + 3600)}
+	vtMu.Unlock()
+	invalidateVideoToken("utok")
+	vtMu.Lock()
+	_, still := vtCache["utok"]
+	vtMu.Unlock()
+	if still {
+		t.Fatalf("expected vtCache entry to be deleted")
 	}
 }
